@@ -114,7 +114,7 @@ from tensorix.utils.random import (
     set_seed,
 )
 
-__version__ = "0.11.0.dev0"
+__version__ = "1.0.0"
 
 __all__ = [
     "BOOL",

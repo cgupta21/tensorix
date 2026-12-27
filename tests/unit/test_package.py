@@ -13,7 +13,7 @@ import tensorix
 
 @pytest.mark.unit
 def test_version_matches_phase_11() -> None:
-    assert tensorix.__version__ == "0.11.0.dev0"
+    assert tensorix.__version__ == "1.0.0"
 
 
 @pytest.mark.unit

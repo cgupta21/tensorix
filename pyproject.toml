@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tensorix"
-version = "0.11.0.dev0"
+version = "1.0.0"
 description = "A CPU-first deep learning framework built from scratch on NumPy."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Chandan Kumar Gupta" }]
 keywords = ["deep-learning", "machine-learning", "numpy", "autograd", "tensors"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Education",
     "Intended Audience :: Science/Research",

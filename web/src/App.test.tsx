@@ -6,7 +6,7 @@ globalThis.fetch = vi.fn().mockResolvedValue({
   ok: true,
   json: async () => ({
     status: "ok",
-    version: "0.10.0.dev0",
+    version: "1.0.0",
     device: "cpu",
     numpy_version: "2.5.5",
     allowed_layers: ["Linear", "ReLU"],
