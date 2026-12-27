@@ -1,0 +1,322 @@
+name: TENSORIX CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-ci:
+    name: Python (${{ matrix.os }} / py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: ubuntu-latest
+            python: "3.13"
+          - os: windows-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[server,dev]"
+      - name: Ruff format check
+        run: python -m ruff format --check .
+      - name: Ruff lint
+        run: python -m ruff check .
+      - name: Strict mypy (tensorix + server)
+        run: python -m mypy tensorix server
+      - name: Pytest with core coverage threshold
+        run: python -m pytest --cov=tensorix --cov-report=term-missing
+
+  packaging:
+    name: Wheel & sdist + clean installs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+          ls -lh dist/
+      - name: Verify clean SDK-only install
+        run: |
+          python -m venv /tmp/sdk_venv
+          /tmp/sdk_venv/bin/pip install dist/tensorix-*.whl
+          /tmp/sdk_venv/bin/python -c "import tensorix as tx; x=tx.tensor([1.0,2.0], requires_grad=True); (x*x).sum().backward(); assert x.grad.tolist()==[2.0,4.0]; print('SDK OK:', tx.__version__)"
+          /tmp/sdk_venv/bin/pip freeze | grep -v "^tensorix==" | grep -v "^numpy==" && exit 1 || true
+      - name: Verify clean optional server install
+        run: |
+          python -m venv /tmp/srv_venv
+          /tmp/srv_venv/bin/pip install "$(ls dist/tensorix-*.whl)[server]"
+          /tmp/srv_venv/bin/python -c "import tensorix, server.app, server.worker; print('SERVER OK')"
+
+  frontend:
+    name: Frontend (lint, typecheck, test, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+
+  playwright:
+    name: Playwright E2E (Chromium, Firefox, WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install backend and frontend deps
+        run: |
+          python -m pip install -e ".[server]"
+          npm --prefix web ci
+      - name: Install Playwright browsers
+        run: npx --prefix web playwright install --with-deps chromium firefox webkit
+      - name: Run Playwright against live backend
+        env:
+          CI: "true"
+        run: python web/e2e/run_e2e.py
+
+  security-audit:
+    name: Security Audits (pip-audit + npm audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run pip-audit on lockfile
+        run: |
+          python -m venv /tmp/audit_venv
+          /tmp/audit_venv/bin/pip install --quiet pip-audit
+          /tmp/audit_venv/bin/pip-audit -r requirements-dev.lock.txt --no-deps --disable-pip
+      - name: Run npm audit (fail on high/critical)
+        # Documented exception: moderate GHSA-fgmj-fm8m-jvvx affects LinesChart (plural)
+        # which is never imported, registered, or bundled (only LineChart + HeatmapChart).
+        run: npm --prefix web audit --omit=dev --audit-level=high
+
+  docker-acceptance:
+    name: Docker Build & Runtime Acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build production image
+        run: docker build -t tensorix:ci .
+      - name: Verify non-root, auth, training, SSE, inference, persistence & shutdown
+        env:
+          CI_TOKEN: ci-ephemeral-token-not-secret
+        run: |
+          docker volume create tensorix_ci_vol
+          docker run -d --name tensorix-ci \
+            -p 127.0.0.1:8000:8000 \
+            -e TENSORIX_API_TOKEN="$CI_TOKEN" \
+            -v tensorix_ci_vol:/app/artifacts \
+            --security-opt no-new-privileges:true \
+            tensorix:ci
+
+          # Verify non-root execution
+          UID_VAL="$(docker exec tensorix-ci id -u)"
+          echo "Container UID: $UID_VAL"
+          test "$UID_VAL" != "0"
+
+          # Verify loopback-only host binding
+          PORT_BIND="$(docker port tensorix-ci 8000/tcp)"
+          echo "Port binding: $PORT_BIND"
+          echo "$PORT_BIND" | grep -q "^127.0.0.1:8000$"
+
+          # Wait for health endpoint
+          python3 - <<'PY'
+          import json, os, time, urllib.error, urllib.request
+
+          base = "http://127.0.0.1:8000"
+          tok = os.environ["CI_TOKEN"]
+          hdr = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+
+          for _ in range(40):
+              try:
+                  with urllib.request.urlopen(f"{base}/api/v1/health", timeout=2) as r:
+                      if r.status == 200:
+                          print("Health:", r.read().decode())
+                          break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              raise RuntimeError("Health check timed out")
+
+          # Frontend same-origin HTML check
+          with urllib.request.urlopen(f"{base}/", timeout=5) as r:
+              assert r.status == 200 and "html" in r.read().decode().lower()
+
+          # Unauthenticated request must return 401
+          try:
+              urllib.request.urlopen(f"{base}/api/v1/datasets", timeout=5)
+              raise AssertionError("Expected 401 for unauthenticated request")
+          except urllib.error.HTTPError as e:
+              assert e.code == 401
+
+          def req(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              r = urllib.request.Request(f"{base}{path}", data=data, headers=hdr, method=method)
+              with urllib.request.urlopen(r, timeout=15) as resp:
+                  return resp.status, resp.read()
+
+          # Import tiny XOR dataset
+          req("POST", "/api/v1/datasets/import", {
+              "id": "ci_xor",
+              "name": "CI XOR",
+              "task_type": "classification",
+              "features": [[0, 0], [0, 1], [1, 0], [1, 1]],
+              "targets": [0, 1, 1, 0],
+          })
+
+          # Create experiment & start training
+          _, raw = req("POST", "/api/v1/experiments", {
+              "name": "CI Smoke",
+              "dataset_id": "ci_xor",
+              "architecture": {
+                  "type": "Sequential",
+                  "layers": [
+                      {"type": "Linear", "in_features": 2, "out_features": 4},
+                      {"type": "Tanh"},
+                      {"type": "Linear", "in_features": 4, "out_features": 2},
+                  ],
+              },
+              "hyperparams": {
+                  "epochs": 2,
+                  "batch_size": 4,
+                  "optimizer": "adam",
+                  "lr": 0.05,
+                  "seed": 42,
+              },
+          })
+          exp_id = json.loads(raw)["id"]
+          _, raw = req("POST", "/api/v1/training/start", {"experiment_id": exp_id})
+          job_id = json.loads(raw)["id"]
+
+          # Wait for job completion
+          model_id = None
+          for _ in range(40):
+              _, raw = req("GET", f"/api/v1/jobs/{job_id}")
+              job = json.loads(raw)
+              if job["status"] == "completed":
+                  model_id = job.get("model_id")
+                  break
+              if job["status"] in ("failed", "cancelled"):
+                  raise RuntimeError(f"Job ended unexpectedly: {job}")
+              time.sleep(0.5)
+          else:
+              raise RuntimeError("Training job timed out")
+
+          # Check SSE endpoint returns replay events
+          r = urllib.request.Request(
+              f"{base}/api/v1/jobs/{job_id}/events?after_id=0",
+              headers={"Authorization": f"Bearer {tok}"},
+          )
+          with urllib.request.urlopen(r, timeout=10) as resp:
+              sse_body = resp.read().decode()
+          assert "data:" in sse_body, f"Missing SSE data: {sse_body[:200]}"
+
+          # Resolve model_id if omitted on job record
+          if not model_id:
+              _, raw = req("GET", "/api/v1/models")
+              model_id = json.loads(raw)["models"][0]["id"]
+
+          # Inference + artifact download
+          _, raw = req("POST", f"/api/v1/models/{model_id}/predict", {"inputs": [[0, 1]]})
+          assert len(json.loads(raw)["predictions"]) == 1
+          for fn in ("model.json", "weights.npz"):
+              st, blob = req("GET", f"/api/v1/models/{model_id}/artifacts/{fn}")
+              assert st == 200 and len(blob) > 0
+
+          with open("/tmp/ci_state.json", "w") as fh:
+              json.dump({"exp_id": exp_id, "model_id": model_id}, fh)
+          print("Pre-restart checks PASSED:", exp_id, model_id)
+          PY
+
+          # Graceful stop & restart to verify persistence
+          docker stop --time 15 tensorix-ci
+          docker start tensorix-ci
+          python3 - <<'PY'
+          import json, os, time, urllib.request
+
+          base = "http://127.0.0.1:8000"
+          tok = os.environ["CI_TOKEN"]
+          hdr = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+          state = json.load(open("/tmp/ci_state.json"))
+
+          for _ in range(40):
+              try:
+                  with urllib.request.urlopen(f"{base}/api/v1/health", timeout=2) as r:
+                      if r.status == 200:
+                          break
+              except Exception:
+                  time.sleep(0.5)
+          else:
+              raise RuntimeError("Health check timed out after restart")
+
+          r = urllib.request.Request(f"{base}/api/v1/experiments/{state['exp_id']}", headers=hdr)
+          with urllib.request.urlopen(r, timeout=5) as resp:
+              assert resp.status == 200
+
+          r = urllib.request.Request(
+              f"{base}/api/v1/models/{state['model_id']}/predict",
+              data=json.dumps({"inputs": [[1, 0]]}).encode(),
+              headers=hdr,
+              method="POST",
+          )
+          with urllib.request.urlopen(r, timeout=5) as resp:
+              assert resp.status == 200 and len(json.loads(resp.read())["predictions"]) == 1
+          print("Post-restart persistence checks PASSED")
+          PY
+      - name: Cleanup container and volume
+        if: always()
+        run: |
+          docker rm -f tensorix-ci || true
+          docker volume rm tensorix_ci_vol || true

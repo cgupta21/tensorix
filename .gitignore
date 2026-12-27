@@ -1,0 +1,71 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Node & Frontend build artifacts
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+node_modules/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Packaging & build artifacts
+build/
+dist/
+*.egg-info/
+*.egg
+*.whl
+
+# Testing, coverage & type-checking caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Local datasets (keep directory placeholder)
+datasets/*
+!datasets/.gitkeep
+
+# Local runtime artifacts, databases & generated weights
+artifacts/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.npz
+*.pt
+*.pth
+
+# Credentials & local secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE & editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs & temporary files
+*.log
+*.tmp
