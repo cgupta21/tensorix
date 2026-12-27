@@ -54,7 +54,7 @@ test("initial route transferred JS measurement", async ({ page, browserName }) =
 
 test("all 12 workspaces end-to-end against live backend", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByText(/v0\.10\.0\.dev0/).first()).toBeVisible();
+  await expect(page.getByText(/v0\.\d+\.\d+\.dev0/).first()).toBeVisible();
 
   await authenticate(page);
   const nav = page.getByRole("navigation", { name: "Primary" });

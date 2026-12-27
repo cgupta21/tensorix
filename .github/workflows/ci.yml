@@ -67,7 +67,7 @@ jobs:
           python -m venv /tmp/sdk_venv
           /tmp/sdk_venv/bin/pip install dist/tensorix-*.whl
           /tmp/sdk_venv/bin/python -c "import tensorix as tx; x=tx.tensor([1.0,2.0], requires_grad=True); (x*x).sum().backward(); assert x.grad.tolist()==[2.0,4.0]; print('SDK OK:', tx.__version__)"
-          /tmp/sdk_venv/bin/pip freeze | grep -v "^tensorix==" | grep -v "^numpy==" && exit 1 || true
+          /tmp/sdk_venv/bin/pip freeze | grep -Ev "^(tensorix|numpy)(==| @ )" && exit 1 || true
       - name: Verify clean optional server install
         run: |
           python -m venv /tmp/srv_venv
@@ -211,7 +211,7 @@ jobs:
           req("POST", "/api/v1/datasets/import", {
               "id": "ci_xor",
               "name": "CI XOR",
-              "task_type": "classification",
+              "task_type": "multiclass",
               "features": [[0, 0], [0, 1], [1, 0], [1, 1]],
               "targets": [0, 1, 1, 0],
           })
@@ -221,18 +221,18 @@ jobs:
               "name": "CI Smoke",
               "dataset_id": "ci_xor",
               "architecture": {
-                  "type": "Sequential",
                   "layers": [
-                      {"type": "Linear", "in_features": 2, "out_features": 4},
-                      {"type": "Tanh"},
-                      {"type": "Linear", "in_features": 4, "out_features": 2},
+                      {"type": "Linear", "params": {"in_features": 2, "out_features": 4}},
+                      {"type": "Tanh", "params": {}},
+                      {"type": "Linear", "params": {"in_features": 4, "out_features": 2}},
                   ],
               },
               "hyperparams": {
                   "epochs": 2,
                   "batch_size": 4,
+                  "learning_rate": 0.05,
                   "optimizer": "adam",
-                  "lr": 0.05,
+                  "loss": "cross_entropy",
                   "seed": 42,
               },
           })
